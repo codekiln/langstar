@@ -751,7 +751,7 @@ pub async fn get_or_create_deployment(
     Ok((deployment_id, revision_id, deployment_name))
 }
 
-/// How many times `wait_for_agent_server` asks the Agent Server's `GET /ok`
+/// How many times `wait_for_agent_server` sends `GET /ok` to the Agent Server
 /// before giving up.
 ///
 /// With `AGENT_SERVER_READY_REQUEST_TIMEOUT` and
@@ -790,7 +790,7 @@ pub const AGENT_SERVER_READY_MAX_WAIT: Duration = Duration::from_secs(
 /// `libs/sdk-py/tests/integration/conftest.py` in
 /// [langchain-ai/langgraph](https://github.com/langchain-ai/langgraph).
 ///
-/// Asks up to `AGENT_SERVER_READY_ATTEMPTS` times, each with a
+/// Sends `GET /ok` up to `AGENT_SERVER_READY_ATTEMPTS` times, each with a
 /// `AGENT_SERVER_READY_REQUEST_TIMEOUT` timeout and
 /// `AGENT_SERVER_READY_RETRY_INTERVAL` apart, which bounds the wait to
 /// `AGENT_SERVER_READY_MAX_WAIT`.
@@ -816,9 +816,9 @@ pub async fn wait_for_agent_server(
     .await
 }
 
-/// Ask `GET /ok` of the Agent Server that `client` points at, up to `attempts`
-/// times, each with `request_timeout`, waiting `retry_interval` after each
-/// failure. `url` names the server in messages. `wait_for_agent_server` passes
+/// Send `GET /ok` to the Agent Server that `client` points at, up to
+/// `attempts` times, each with `request_timeout`, waiting `retry_interval`
+/// after each failure. `url` names the server in messages. `wait_for_agent_server` passes
 /// the `AGENT_SERVER_READY_*` constants; the mocked tests pass short ones.
 async fn wait_for_agent_server_with_attempts(
     client: &LangchainClient,

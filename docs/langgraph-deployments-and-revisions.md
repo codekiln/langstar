@@ -86,7 +86,7 @@ A deployment can be `Ready` while its latest revision is still `Building`.
 
 ### "Why do tests wait for the Agent Server after the revision is `Deployed`?"
 
-A `Ready` deployment with a `Deployed` revision can still take longer than the client's 30-second timeout to answer its first Agent Server requests, as the shared `dev` test deployment did after four weeks without traffic ([#857](https://github.com/codekiln/langstar/issues/857)). `get_or_create_deployment` therefore asks the Agent Server's `GET /ok` with bounded retries before it returns, as LangGraph's own integration tests do before they start.
+A `Ready` deployment with a `Deployed` revision can still take longer than the client's 30-second timeout to answer its first Agent Server requests. The shared `dev` test deployment did this after four weeks without traffic, in [#857 integration tests time out on the shared deployment's first Agent Server requests](https://github.com/codekiln/langstar/issues/857). So `get_or_create_deployment` sends `GET /ok` to the Agent Server and keeps retrying until it answers, for at most `AGENT_SERVER_READY_MAX_WAIT` in `sdk/src/test_utils.rs`, before it returns the deployment. LangGraph's own integration tests send the same request before they start.
 
 ## References
 
