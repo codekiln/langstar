@@ -38,8 +38,8 @@ git-cliff = "2.14.2"
 # GitHub CLI, used by the worktree cleanup task and the issue workflow skills.
 gh = "2.102.0"
 # rulesync is a Node CLI (v27 declares node >=22); without Node its executable
-# cannot run on a clean host.
-node = "22"
+# cannot run on a clean host. The newest LTS line meets that floor.
+node = "lts"
 
 # Install the lefthook git hooks on entering this repo. Running it again is
 # harmless.
