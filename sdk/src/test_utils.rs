@@ -1150,7 +1150,7 @@ mod tests {
     // ── wait_for_agent_server_with_attempts against a mocked Agent Server ──
 
     #[tokio::test]
-    async fn test_agent_server_wait_asks_again_until_ok_answers() {
+    async fn test_agent_server_wait_retries_until_ok_returns_200() {
         let mut server = Server::new_async().await;
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_seen = calls.clone();
@@ -1278,7 +1278,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_agent_server_wait_asks_again_after_a_request_times_out() {
+    async fn test_agent_server_wait_retries_after_a_request_times_out() {
         let (url, accepted) = hanging_agent_server(1).await;
         let request_timeout = Duration::from_millis(300);
 
