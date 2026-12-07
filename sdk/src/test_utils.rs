@@ -781,9 +781,10 @@ pub const AGENT_SERVER_READY_MAX_WAIT: Duration = Duration::from_secs(
 ///
 /// The Control Plane can report a deployment `Ready` and its revision
 /// `Deployed` while its Agent Server still takes longer than the client's
-/// 30-second timeout to answer. On 2026-12-07 the shared `dev` test deployment,
-/// which no CI run had reached for four weeks, timed out the first Agent Server
-/// requests of a run and then answered every later one in seconds
+/// 30-second timeout to answer. The shared `dev` test deployment had no CI
+/// traffic for four weeks. On 2026-12-07 its Agent Server took longer than
+/// 30 seconds to answer the first requests of a CI run, so the client gave up
+/// on them. It answered every later request in seconds
 /// ([#857 integration tests time out on the shared deployment's first Agent Server requests](https://github.com/codekiln/langstar/issues/857)).
 /// LangGraph's own integration tests check `/ok` before they start, in
 /// `libs/sdk-py/tests/integration/conftest.py` in
