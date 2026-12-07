@@ -84,6 +84,10 @@ A deployment can be `Ready` while its latest revision is still `Building`.
 - **Finding existing deployments**: Don't filter by status (or filter by `DeploymentStatus` if needed)
 - **Waiting for a build to complete**: Poll `RevisionStatus` until `Deployed`
 
+### "Why do tests wait for the Agent Server after the revision is `Deployed`?"
+
+A `Ready` deployment with a `Deployed` revision can still take longer than the client's 30-second timeout to answer its first Agent Server requests, as the shared `dev` test deployment did after four weeks without traffic ([#857](https://github.com/codekiln/langstar/issues/857)). `get_or_create_deployment` therefore asks the Agent Server's `GET /ok` with bounded retries before it returns, as LangGraph's own integration tests do before they start.
+
 ## References
 
 - Rust types: `sdk/src/deployments.rs` (`DeploymentStatus`, `RevisionStatus`)

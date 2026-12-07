@@ -665,6 +665,7 @@ async fn create_fresh_deployment_with_attempts(
 /// 1. Look for existing deployment by name (any `DeploymentStatus`)
 /// 2. If found, wait for latest revision to reach `RevisionStatus::Deployed`
 /// 3. If not found, create a new deployment and wait for its revision
+/// 4. Wait for the deployment's Agent Server to answer `GET /ok` (see [`wait_for_agent_server`])
 ///
 /// This approach is faster for repeated test runs because it reuses existing
 /// deployments instead of creating new ones each time.
@@ -744,7 +745,101 @@ pub async fn get_or_create_deployment(
         eprintln!("Deployment is now DEPLOYED");
     }
 
+    // Step 5: Wait for the deployment's Agent Server to answer
+    wait_for_agent_server(client, &deployment_id).await?;
+
     Ok((deployment_id, revision_id, deployment_name))
+}
+
+/// How many times `wait_for_agent_server` asks the Agent Server's `GET /ok`
+/// before giving up.
+pub const AGENT_SERVER_READY_ATTEMPTS: u32 = 20;
+
+/// How long `wait_for_agent_server` waits for each `GET /ok` to answer.
+pub const AGENT_SERVER_READY_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long `wait_for_agent_server` waits between two `GET /ok` requests.
+pub const AGENT_SERVER_READY_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Wait until a deployment's Agent Server answers `GET /ok`.
+///
+/// The Control Plane can report a deployment `Ready` and its revision
+/// `Deployed` while its Agent Server still takes longer than the client's
+/// 30-second timeout to answer. On 2026-12-07 the shared `dev` test deployment,
+/// which no CI run had reached for four weeks, timed out the first Agent Server
+/// requests of a run and then answered every later one in seconds
+/// ([#857 integration tests time out on the shared deployment's first Agent Server requests](https://github.com/codekiln/langstar/issues/857)).
+/// LangGraph's own integration tests check `/ok` before they start, in
+/// `libs/sdk-py/tests/integration/conftest.py` in
+/// [langchain-ai/langgraph](https://github.com/langchain-ai/langgraph).
+///
+/// Asks up to `AGENT_SERVER_READY_ATTEMPTS` times, each with a
+/// `AGENT_SERVER_READY_REQUEST_TIMEOUT` timeout and
+/// `AGENT_SERVER_READY_RETRY_INTERVAL` apart, which bounds the wait to about
+/// seven minutes.
+pub async fn wait_for_agent_server(
+    client: &LangchainClient,
+    deployment_id: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let deployment = client.deployments().get(deployment_id).await?;
+    let custom_url = deployment.custom_url().ok_or_else(|| {
+        format!(
+            "deployment {} has no custom_url, so its Agent Server can't be reached",
+            deployment_id
+        )
+    })?;
+    let agent_server = client.clone().with_langgraph_url(custom_url.clone());
+    wait_for_agent_server_with_attempts(
+        &agent_server,
+        &custom_url,
+        AGENT_SERVER_READY_ATTEMPTS,
+        AGENT_SERVER_READY_REQUEST_TIMEOUT,
+        AGENT_SERVER_READY_RETRY_INTERVAL,
+    )
+    .await
+}
+
+/// Ask `GET /ok` of the Agent Server that `client` points at, up to `attempts`
+/// times, each with `request_timeout`, waiting `retry_interval` after each
+/// failure. `url` names the server in messages. `wait_for_agent_server` passes
+/// the `AGENT_SERVER_READY_*` constants; the mocked tests pass short ones.
+async fn wait_for_agent_server_with_attempts(
+    client: &LangchainClient,
+    url: &str,
+    attempts: u32,
+    request_timeout: Duration,
+    retry_interval: Duration,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut last_failure = String::from("no request was sent");
+    for attempt in 1..=attempts {
+        match client
+            .langgraph_get("/ok")?
+            .timeout(request_timeout)
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => {
+                if attempt > 1 {
+                    eprintln!("Agent Server answered /ok on attempt {attempt}/{attempts}");
+                }
+                return Ok(());
+            }
+            Ok(response) => last_failure = format!("status {}", response.status()),
+            Err(err) => last_failure = err.to_string(),
+        }
+        if attempt < attempts {
+            eprintln!(
+                "Agent Server at {url} did not answer /ok (attempt {attempt}/{attempts}: {last_failure}); \
+                 waiting {}s and asking again...",
+                retry_interval.as_secs()
+            );
+            tokio::time::sleep(retry_interval).await;
+        }
+    }
+    Err(format!(
+        "the Agent Server at {url} did not answer /ok after {attempts} attempts; last failure: {last_failure}"
+    )
+    .into())
 }
 
 #[cfg(test)]
@@ -1028,6 +1123,69 @@ mod tests {
             "the 500 should be returned unchanged, got: {err}"
         );
         create.assert_async().await;
+    }
+
+    // ── wait_for_agent_server_with_attempts against a mocked Agent Server ──
+
+    #[tokio::test]
+    async fn test_agent_server_wait_asks_again_until_ok_answers() {
+        let mut server = Server::new_async().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_seen = calls.clone();
+        let ok = server
+            .mock("GET", "/ok")
+            .with_status_code_from_request(move |_| {
+                if calls_seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    503
+                } else {
+                    200
+                }
+            })
+            .with_body(r#"{"ok":true}"#)
+            .expect(2)
+            .create_async()
+            .await;
+
+        wait_for_agent_server_with_attempts(
+            &mock_client(&server),
+            &server.url(),
+            3,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .await
+        .expect("should succeed once /ok answers 200");
+
+        ok.assert_async().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_agent_server_wait_gives_up_after_last_attempt() {
+        let mut server = Server::new_async().await;
+        let ok = server
+            .mock("GET", "/ok")
+            .with_status(503)
+            .expect(3)
+            .create_async()
+            .await;
+
+        let err = wait_for_agent_server_with_attempts(
+            &mock_client(&server),
+            &server.url(),
+            3,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .await
+        .expect_err("should fail when /ok never answers 200");
+
+        ok.assert_async().await;
+        let message = err.to_string();
+        assert!(
+            message.contains("did not answer /ok after 3 attempts") && message.contains("503"),
+            "unexpected error: {message}"
+        );
     }
 
     // ── create_fresh_deployment_with_attempts against a mocked control plane ──
