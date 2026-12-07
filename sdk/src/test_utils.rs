@@ -753,13 +753,29 @@ pub async fn get_or_create_deployment(
 
 /// How many times `wait_for_agent_server` asks the Agent Server's `GET /ok`
 /// before giving up.
-pub const AGENT_SERVER_READY_ATTEMPTS: u32 = 20;
+///
+/// With `AGENT_SERVER_READY_REQUEST_TIMEOUT` and
+/// `AGENT_SERVER_READY_RETRY_INTERVAL`, the wait is at most
+/// `AGENT_SERVER_READY_MAX_WAIT`: 8 × 15 s + 7 × 5 s = 155 s. The
+/// `integration` profile in `.config/nextest.toml` stops a test after 360 s
+/// (`slow-timeout` 180 s, `terminate-after = 2`), so the wait ends with its
+/// own error, naming the URL and the last failure, and leaves the test
+/// over 200 s for the deployment lookup and its body. The deployment that
+/// timed out in #857 answered about 40 s after its first request.
+pub const AGENT_SERVER_READY_ATTEMPTS: u32 = 8;
 
 /// How long `wait_for_agent_server` waits for each `GET /ok` to answer.
 pub const AGENT_SERVER_READY_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long `wait_for_agent_server` waits between two `GET /ok` requests.
 pub const AGENT_SERVER_READY_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The longest `wait_for_agent_server` can wait: every attempt times out, with
+/// a retry interval between each two.
+pub const AGENT_SERVER_READY_MAX_WAIT: Duration = Duration::from_secs(
+    AGENT_SERVER_READY_ATTEMPTS as u64 * AGENT_SERVER_READY_REQUEST_TIMEOUT.as_secs()
+        + (AGENT_SERVER_READY_ATTEMPTS as u64 - 1) * AGENT_SERVER_READY_RETRY_INTERVAL.as_secs(),
+);
 
 /// Wait until a deployment's Agent Server answers `GET /ok`.
 ///
@@ -775,8 +791,8 @@ pub const AGENT_SERVER_READY_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 ///
 /// Asks up to `AGENT_SERVER_READY_ATTEMPTS` times, each with a
 /// `AGENT_SERVER_READY_REQUEST_TIMEOUT` timeout and
-/// `AGENT_SERVER_READY_RETRY_INTERVAL` apart, which bounds the wait to about
-/// seven minutes.
+/// `AGENT_SERVER_READY_RETRY_INTERVAL` apart, which bounds the wait to
+/// `AGENT_SERVER_READY_MAX_WAIT`.
 pub async fn wait_for_agent_server(
     client: &LangchainClient,
     deployment_id: &str,
@@ -825,6 +841,9 @@ async fn wait_for_agent_server_with_attempts(
                 return Ok(());
             }
             Ok(response) => last_failure = format!("status {}", response.status()),
+            Err(err) if err.is_timeout() => {
+                last_failure = format!("no answer within {request_timeout:?}")
+            }
             Err(err) => last_failure = err.to_string(),
         }
         if attempt < attempts {
@@ -1184,6 +1203,131 @@ mod tests {
         let message = err.to_string();
         assert!(
             message.contains("did not answer /ok after 3 attempts") && message.contains("503"),
+            "unexpected error: {message}"
+        );
+    }
+
+    /// The `integration` profile's per-test limit in `.config/nextest.toml`:
+    /// `slow-timeout` 180 s × `terminate-after = 2`.
+    const INTEGRATION_TEST_LIMIT: Duration = Duration::from_secs(360);
+
+    #[test]
+    fn test_agent_server_wait_ends_well_inside_the_integration_test_limit() {
+        // Leave at least half the limit for the deployment lookup and the test
+        // body, so the wait's own error, not nextest, ends a test whose Agent
+        // Server never answers.
+        assert!(
+            AGENT_SERVER_READY_MAX_WAIT * 2 <= INTEGRATION_TEST_LIMIT,
+            "the wait can take {AGENT_SERVER_READY_MAX_WAIT:?}, more than half of {INTEGRATION_TEST_LIMIT:?}"
+        );
+    }
+
+    /// An Agent Server stand-in that accepts each connection and never answers
+    /// the first `hangs` of them, then answers `200 {"ok":true}`. Returns its
+    /// URL and a count of the connections it accepted.
+    async fn hanging_agent_server(hangs: usize) -> (String, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    if n < hangs {
+                        // Hold the connection open without answering.
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        return;
+                    }
+                    let body = r#"{"ok":true}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (url, accepted)
+    }
+
+    fn client_for(url: &str) -> LangchainClient {
+        LangchainClient::with_base_urls(
+            crate::AuthConfig::new(
+                Some("test-key".to_string()),
+                None,
+                Some("test-workspace".to_string()),
+            ),
+            url.to_string(),
+            url.to_string(),
+            url.to_string(),
+        )
+        .expect("client")
+    }
+
+    #[tokio::test]
+    async fn test_agent_server_wait_asks_again_after_a_request_times_out() {
+        let (url, accepted) = hanging_agent_server(1).await;
+        let request_timeout = Duration::from_millis(300);
+
+        let started = tokio::time::Instant::now();
+        wait_for_agent_server_with_attempts(
+            &client_for(&url),
+            &url,
+            3,
+            request_timeout,
+            Duration::ZERO,
+        )
+        .await
+        .expect("should succeed once /ok answers after the first request timed out");
+
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        // The first request waits out its own timeout, not the client's 30 s one.
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= request_timeout && elapsed < Duration::from_secs(10),
+            "one timed-out attempt and one answer took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_agent_server_wait_gives_up_after_every_request_times_out() {
+        let (url, accepted) = hanging_agent_server(usize::MAX).await;
+        let request_timeout = Duration::from_millis(300);
+
+        let started = tokio::time::Instant::now();
+        let err = wait_for_agent_server_with_attempts(
+            &client_for(&url),
+            &url,
+            3,
+            request_timeout,
+            Duration::ZERO,
+        )
+        .await
+        .expect_err("should fail when every /ok request times out");
+        let elapsed = started.elapsed();
+
+        assert_eq!(accepted.load(Ordering::SeqCst), 3);
+        // Each attempt waits out its timeout, and no longer: three attempts
+        // take at least 0.9 s and far less than the 60 s each request hangs.
+        assert!(
+            elapsed >= request_timeout * 3 && elapsed < Duration::from_secs(10),
+            "three timed-out attempts took {elapsed:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&url)
+                && message.contains("did not answer /ok after 3 attempts")
+                && message.contains("no answer within 300ms"),
             "unexpected error: {message}"
         );
     }
