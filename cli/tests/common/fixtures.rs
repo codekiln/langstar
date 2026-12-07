@@ -48,7 +48,8 @@ impl TestDeployment {
     /// 1. Looks for existing deployment by name (any `DeploymentStatus`)
     /// 2. Waits for latest revision to reach `RevisionStatus::Deployed`
     /// 3. Creates a new deployment if none exists
-    /// 4. Returns deployment info for use in tests
+    /// 4. Waits for the deployment's Agent Server to answer `GET /ok`
+    /// 5. Returns deployment info for use in tests
     ///
     /// See `docs/langgraph-deployments-and-revisions.md` for status terminology.
     ///
@@ -65,6 +66,7 @@ impl TestDeployment {
     /// - GitHub integration cannot be found for the repository
     /// - Deployment creation fails
     /// - Revision doesn't reach `RevisionStatus::Deployed` within timeout
+    /// - The Agent Server doesn't answer `GET /ok` within its bounded retries
     pub fn create() -> Self {
         // Use SDK default config which provides a constant name ("pr-integration-test")
         // for deployment reuse. Both SDK and CLI tests share the same deployment.
