@@ -759,9 +759,11 @@ pub async fn get_or_create_deployment(
 /// `AGENT_SERVER_READY_MAX_WAIT`: 8 × 15 s + 7 × 5 s = 155 s. The
 /// `integration` profile in `.config/nextest.toml` stops a test after 360 s
 /// (`slow-timeout` 180 s, `terminate-after = 2`), so the wait ends with its
-/// own error, naming the URL and the last failure, and leaves the test
-/// over 200 s for the deployment lookup and its body. The deployment that
-/// timed out in #857 answered about 40 s after its first request.
+/// own error, naming the URL and the last failure, and the test keeps more
+/// than 200 s for looking up the deployment and running its own steps. The
+/// deployment that timed out in
+/// [#857 integration tests time out on the shared deployment's first Agent Server requests](https://github.com/codekiln/langstar/issues/857)
+/// answered about 40 s after its first request.
 pub const AGENT_SERVER_READY_ATTEMPTS: u32 = 8;
 
 /// How long `wait_for_agent_server` waits for each `GET /ok` to answer.
