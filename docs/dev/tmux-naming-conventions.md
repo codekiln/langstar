@@ -59,10 +59,7 @@ When a branch builds on another unmerged branch (its parent):
 
 Open each PR ready for review. When a PR starts as a draft, run `gh pr ready <n>` before reporting it: Copilot does not review drafts, and codekiln reviews only PRs that are ready.
 
-Ask codekiln to review a PR only after these two steps:
-
-1. Resolve every Copilot review thread.
-2. Run the `codekiln-review` skill on the PR: `/codekiln-review codekiln/langstar <n>`. It is codekiln's personal skill, installed at `~/.claude/skills/codekiln-review`, not part of this repository.
+Ask codekiln to review a PR only after you resolve every Copilot review thread.
 
 ## Related files
 
